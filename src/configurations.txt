@@ -1,0 +1,47 @@
+Configuration No.1: 
+- Solid Infill
+- Layer Height 0.2
+- Nozzle Temperature 200C
+- Print Speed 50mm/s.
+
+Configuration No.2: 
+- 20% Infill, 
+- Layer Height 0.2
+- Nozzle Temperature 200C
+- Print Speed 50mm/s.
+
+Configuration No.3: 
+- 20% Infill, 
+- Layer Height 0.2
+- Nozzle Temperature 230C
+- Print Speed 50mm/s.
+
+Configuration No.4: 
+- 20% Infill, 
+- Layer Height 0.12mm
+- Nozzle Temperature 200C
+- Print Speed 50mm/s.
+
+Configuration No.5: 
+- 20% Infill, 
+- Layer Height 0.2mm
+- Nozzle Temperature 200C
+- Print Speed 70mm/s.
+
+uv run -m src.inference \
+  --infill 1.0 \
+  --layer_height 0.20 \
+  --nozzle_temp 200 \
+  --print_speed 50 
+  
+uv run -m src.inference \
+  --infill 1.0 \
+  --layer_height 0.20 \
+  --nozzle_temp 200 \
+  --print_speed 50 
+  
+uv run -m src.inference \
+  --infill 0.2 \
+  --layer_height 0.20 \
+  --nozzle_temp 200 \
+  --print_speed 70 
