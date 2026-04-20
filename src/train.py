@@ -1,7 +1,8 @@
 import os
 import torch
-import pandas as pd
+import logging
 import numpy as np
+import pandas as pd
 from torch import Tensor
 from torch.utils.data import DataLoader, TensorDataset, random_split
 
@@ -15,7 +16,7 @@ CONFIG_MAP = {
     "config05": (0.2, 0.20, 200.0, 70.0),
 }
 
-# Clamp ranges for Gaussian config augmentation
+# clamp ranges for gaussian config augmentation
 CONFIG_BOUNDS = {
     "infill": (0.0, 1.0),
     "layer_height": (0.08, 0.30),
@@ -23,46 +24,40 @@ CONFIG_BOUNDS = {
     "print_speed": (20.0, 100.0),
 }
 
-CONFIG_NOISE = [0.01, 0.005, 2.0, 1.0]  # σ per config feature
+# σ per config feature
+CONFIG_NOISE = [0.01, 0.005, 2.0, 1.0]  
 
+logging.basicConfig(
+    level    = logging.INFO,
+    filemode = "a",
+    filename = "models/metrics.log",
+    format   = '%(asctime)s - %(levelname)s - %(message)s',
+)
 
-def load_curves(processed0_dir: str) -> pd.DataFrame:
+def load_curves(data_dir: str) -> pd.DataFrame:
+    """Load raw stress-strain curves from data/config## directories.
+
+    Raw CSVs are headerless with 2 columns: strain (mm/mm), stress (mpa).
+    """
     rows = []
     for config_name, (infill, lh, temp, speed) in CONFIG_MAP.items():
-        config_dir = os.path.join(processed0_dir, config_name)
+        config_dir = os.path.join(data_dir, config_name)
         for fname in sorted(os.listdir(config_dir)):
             if not fname.endswith(".csv"):
                 continue
             fpath = os.path.join(config_dir, fname)
-            df = pd.read_csv(fpath, index_col=0)
-            df = df[df["stress (mpa)"] >= 0.0].copy()
+            # Raw files: no header, 2 columns
+            df = pd.read_csv(fpath, header=None, names=["strain", "stress"])
+            # Filter out negative stress (measurement noise)
+            df = df[df["stress"] >= 0.0].copy()
             df["infill"] = infill
             df["layer_height"] = lh
             df["nozzle_temp"] = temp
             df["print_speed"] = speed
-            rows.append(
-                df[
-                    [
-                        "infill",
-                        "layer_height",
-                        "nozzle_temp",
-                        "print_speed",
-                        "strain (mm/mm)",
-                        "stress (mpa)",
-                    ]
-                ]
-            )
-    combined = pd.concat(rows, ignore_index=True)
-    combined.columns = [
-        "infill",
-        "layer_height",
-        "nozzle_temp",
-        "print_speed",
-        "strain",
-        "stress",
-    ]
-    return combined
+            rows.append(df[["infill", "layer_height", "nozzle_temp", "print_speed", "strain", "stress"]])
 
+    combined = pd.concat(rows, ignore_index=True)
+    return combined
 
 def build_dataloaders(
     df: pd.DataFrame,
@@ -117,12 +112,11 @@ def _augment_config(x: Tensor) -> Tensor:
     )
     return torch.clamp(x_aug, bounds_min, bounds_max)
 
-
 def _sample_bc_points(x_batch: Tensor) -> Tensor:
     x_bc = x_batch.clone()
-    x_bc[:, -1] = 0.0  # set strain to zero
+    # set strain to zero
+    x_bc[:, -1] = 0.0  
     return x_bc
-
 
 def train(
     model: BreakPoint,
@@ -158,12 +152,14 @@ def train(
             preds = model(x_aug)
             data_loss = criterion(preds, y_batch)
 
-            x_bc = _sample_bc_points(x_aug)  # already on device, cloned from x_aug
+            # already on device, cloned from x_aug
+            x_bc = _sample_bc_points(x_aug)  
             x_mono = x_aug.clone()
             phys_loss = model.physics_loss(
                 x_bc, x_mono, lambda_bc, lambda_mono, lambda_pos
             )
 
+            # compute the total loss by adding the data loss + the physics loss
             loss = data_loss + phys_loss
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -187,45 +183,25 @@ def train(
             best_val_loss = val_loss
             model.save(checkpoint_path, normalizer_path)
 
-        if epoch % 25 == 0 or epoch == 1:
-            n = len(train_loader)
-            print(
-                f"Epoch {epoch:4d}/{n_epochs} | "
-                f"data={total_data_loss/n:.4f} | "
-                f"phys={total_phys_loss/n:.4f} | "
-                f"val={val_loss:.4f} | "
-                f"best_val={best_val_loss:.4f}"
-            )
+        n = len(train_loader)
+        logging.info(f"Epoch: {epoch:4d}/{n_epochs} | MSE Loss: {total_data_loss/n:.4f} | Physics Loss: {total_phys_loss/n:.4f} | Validation Loss: {val_loss:.4f} | Best Validation Loss: {best_val_loss:.4f}")
 
-    print(f"\nTraining complete. Best val MSE: {best_val_loss:.4f} MPa²")
+    logging.info(f"Training Complete!")
+    logging.info(f"Best Validation MSE: {best_val_loss:.4f} MPa²")
 
+data_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "raw")
+device = "cuda" if torch.cuda.is_available() else "cpu"
+df = load_curves(data_dir)
+train_loader, val_loader, input_min, input_max = build_dataloaders(df)
 
-if __name__ == "__main__":
-    processed0_dir = "processed0"
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"Using device: {device}")
+model = BreakPoint()
+model.set_normalizer(input_min, input_max)
 
-    df = load_curves(processed0_dir)
-    print(
-        f"Loaded {len(df):,} data points across "
-        f"{df.groupby(['infill','layer_height','nozzle_temp','print_speed']).ngroups} configs"
-    )
-    print(
-        df.groupby(["infill", "layer_height", "nozzle_temp", "print_speed"])
-        .size()
-        .rename("rows")
-    )
-
-    train_loader, val_loader, input_min, input_max = build_dataloaders(df)
-
-    model = BreakPoint()
-    model.set_normalizer(input_min, input_max)
-
-    train(
-        model,
-        train_loader,
-        val_loader,
-        n_epochs=300,
-        lr=1e-3,
-        device=device,
-    )
+train(
+    model,
+    train_loader,
+    val_loader,
+    n_epochs=300,
+    lr=1e-3,
+    device=device,
+)
